@@ -2,6 +2,7 @@
   <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — 对 OpenAI Skydive 的开源探索" /></a>
   <p><strong>You Speak, I Act</strong> — 开源的 Skydive 风格桌面 Agent</p>
   <p><strong>macOS · Windows · Linux · Android Phone · MCP/Skill</strong></p>
+  <p><sub>💡 <strong>平台体验说明：</strong>目前仅 <strong>macOS</strong> 原生端支持最佳完整体验，其他系统版本（<strong>Windows · Linux · Android</strong>）目前仅供预览体验。</sub></p>
   <p>
     <a href="MiniSkydive_Technical_Report.pdf"><img src="https://img.shields.io/badge/Paper-Technical%20Report%20(.pdf)-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="技术报告 (PDF)" /></a>
     <a href="skydive-arena/README.zh-CN.md"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square&logo=googlechrome&logoColor=white" alt="Skydive-Arena 评测基准" /></a>
@@ -167,31 +168,33 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 
 ## 快速开始
 
+> **平台体验说明：** 目前 **macOS** 原生端支持最佳完整体验（SwiftUI + ScreenCaptureKit + Metal 原生图层）；**Windows、Linux 与 Android** 等其他系统版本目前**仅供尝鲜体验**，仍在持续迭代完善中，欢迎反馈与共建。
+
 <div align="center">
 <table>
   <tr>
     <td align="center" width="20%">
       <img src="assets/platforms/macos.svg" width="38" height="38" alt="macOS" /><br />
       <strong>macOS</strong><br />
-      <sub>✓ 已发布</sub><br />
+      <sub>★ 最佳体验（推荐）</sub><br />
       <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg">Apple 芯片 (.dmg)</a> · <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-x86_64.dmg">Intel (.dmg)</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/windows.svg" width="38" height="38" alt="Windows" /><br />
       <strong>Windows</strong><br />
-      <sub>✓ 已发布</sub><br />
+      <sub>仅供体验（Preview）</sub><br />
       <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.zh-CN.md">指南</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/linux.svg" width="38" height="38" alt="Linux" /><br />
       <strong>Linux</strong><br />
-      <sub>✓ 已发布</sub><br />
+      <sub>仅供体验（Preview）</sub><br />
       <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run">Linux x86_64 (.run)</a> · <a href="docs/linux.zh-CN.md">指南</a>
     </td>
     <td align="center" width="20%">
       <img src="assets/platforms/android.svg" width="38" height="38" alt="Phone" /><br />
       <strong>Phone</strong><br />
-      <sub>✓ 手机安装包与 ADB</sub><br />
+      <sub>仅供体验（Android / ADB）</sub><br />
       <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk">Android (.apk)</a> · <a href="docs/phone.zh-CN.md">指南</a>
     </td>
     <td align="center" width="20%">
