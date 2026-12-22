@@ -95,4 +95,4 @@ def test_app_bundle_config_redirects_runs_dir_outside_readonly_bundle(tmp_path: 
 
     cfg = load_config(cfg_file)
     assert ".app/Contents/" not in Path(cfg.context.runs_dir).as_posix()
-    assert cfg.context.runs_dir.endswith("/runs")
+    assert Path(cfg.context.runs_dir).as_posix().endswith("/runs")

@@ -105,6 +105,8 @@ def test_history_store_events_jsonl_and_time_or_index_range_recall(tmp_path: Pat
 
 
 def test_run_safe_bash_blocks_dangerous_commands(tmp_path: Path) -> None:
+    import sys
+
     blocked = asyncio.run(run_safe_bash("rm -rf /", cwd=tmp_path))
     assert blocked.blocked is True and blocked.exit_code == -1
 
@@ -115,8 +117,14 @@ def test_run_safe_bash_blocks_dangerous_commands(tmp_path: Path) -> None:
     heredoc_plan = "run_bash cat <<'EOF' > sample.py\ndef add(a, b):\n    return a + b\nEOF"
     parsed_cmd = parse_bash_directive(heredoc_plan)
     assert parsed_cmd is not None and "return a + b" in parsed_cmd and parsed_cmd.endswith("EOF")
-    hd = asyncio.run(run_safe_bash(parsed_cmd, cwd=tmp_path))
-    assert hd.exit_code == 0 and "return a + b" in (tmp_path / "sample.py").read_text(encoding="utf-8")
+    if sys.platform != "win32":
+        hd = asyncio.run(run_safe_bash(parsed_cmd, cwd=tmp_path))
+        assert hd.exit_code == 0 and "return a + b" in (tmp_path / "sample.py").read_text(encoding="utf-8")
+    else:
+        win_multi = parse_bash_directive("run_bash echo def add(a, b):> sample.py & echo     return a + b>> sample.py")
+        assert win_multi is not None
+        hd = asyncio.run(run_safe_bash(win_multi, cwd=tmp_path))
+        assert hd.exit_code == 0 and "return a + b" in (tmp_path / "sample.py").read_text(encoding="utf-8")
 
 
 class _RecallAndBashSlowLLM:

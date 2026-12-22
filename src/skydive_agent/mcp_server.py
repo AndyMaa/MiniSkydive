@@ -429,6 +429,12 @@ async def _serve_stdio() -> None:
 
 
 def main() -> None:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     try:
         asyncio.run(_serve_stdio())
     except KeyboardInterrupt:

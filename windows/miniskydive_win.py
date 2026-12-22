@@ -248,6 +248,16 @@ def _collect_x11_window_chain(x11: Any, dpy: int, win_id: int) -> list[int]:
     return chain
 
 
+_X11_ERR_HANDLER_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+_NOOP_X11_ERR_HANDLER = _X11_ERR_HANDLER_TYPE(lambda _dpy, _ev: 0)
+
+
+def _set_noop_x11_error_handler(x11: Any) -> Any:
+    x11.XSetErrorHandler.argtypes = [ctypes.c_void_p]
+    x11.XSetErrorHandler.restype = ctypes.c_void_p
+    return x11.XSetErrorHandler(ctypes.cast(_NOOP_X11_ERR_HANDLER, ctypes.c_void_p))
+
+
 def _sync_x11_overlay_shape(win_id: int, bboxes: list[tuple[int, int, int, int]]) -> None:
     """On X11 desktop simulations (Xvfb / WSLg), cut out `TRANSPARENT_KEY` and make input click-through via XShape."""
     if sys.platform == "win32" or not win_id:
@@ -258,7 +268,7 @@ def _sync_x11_overlay_shape(win_id: int, bboxes: list[tuple[int, int, int, int]]
         x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
         x11.XOpenDisplay.restype = ctypes.c_void_p
         x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
-        x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
         xext.XShapeCombineRectangles.argtypes = [
             ctypes.c_void_p,
             ctypes.c_ulong,
@@ -273,6 +283,7 @@ def _sync_x11_overlay_shape(win_id: int, bboxes: list[tuple[int, int, int, int]]
         dpy = x11.XOpenDisplay(None)
         if not dpy:
             return
+        prev_h = _set_noop_x11_error_handler(x11)
         try:
             targets = _collect_x11_window_chain(x11, dpy, int(win_id))
             rects: list[_XRectangle] = []
@@ -291,8 +302,9 @@ def _sync_x11_overlay_shape(win_id: int, bboxes: list[tuple[int, int, int, int]]
                     xext.XShapeCombineRectangles(dpy, target_xid, 0, 0, 0, arr, len(rects), 0, 0)
                 else:
                     xext.XShapeCombineRectangles(dpy, target_xid, 0, 0, 0, None, 0, 0, 0)
-            x11.XFlush(dpy)
+            x11.XSync(dpy, 0)
         finally:
+            x11.XSetErrorHandler(prev_h)
             x11.XCloseDisplay(dpy)
     except Exception:
         pass
@@ -308,7 +320,7 @@ def _apply_x11_rounded_capsule_shape(win_id: int, width: int, height: int, radiu
         x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
         x11.XOpenDisplay.restype = ctypes.c_void_p
         x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
-        x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
         xext.XShapeCombineRectangles.argtypes = [
             ctypes.c_void_p,
             ctypes.c_ulong,
@@ -323,6 +335,7 @@ def _apply_x11_rounded_capsule_shape(win_id: int, width: int, height: int, radiu
         dpy = x11.XOpenDisplay(None)
         if not dpy:
             return
+        prev_h = _set_noop_x11_error_handler(x11)
         try:
             r = max(2, min(int(radius), width // 2, height // 2))
             rects: list[_XRectangle] = []
@@ -339,8 +352,9 @@ def _apply_x11_rounded_capsule_shape(win_id: int, width: int, height: int, radiu
             arr = (_XRectangle * len(rects))(*rects)
             for target_xid in _collect_x11_window_chain(x11, dpy, int(win_id)):
                 xext.XShapeCombineRectangles(dpy, target_xid, 0, 0, 0, arr, len(rects), 0, 0)
-            x11.XFlush(dpy)
+            x11.XSync(dpy, 0)
         finally:
+            x11.XSetErrorHandler(prev_h)
             x11.XCloseDisplay(dpy)
     except Exception:
         pass

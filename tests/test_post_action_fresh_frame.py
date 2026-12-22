@@ -207,6 +207,8 @@ def test_app_session_requests_on_demand_fresh_frame_after_action(tmp_path):
                 elif ev["type"] == "media.frame.request":
                     fresh_request_seen = True
                     req_id = ev["data"]["request_id"]
+                    # Advance past Windows 15.6ms wall-clock tick so fresh post-action capture timestamp > cutoff
+                    time.sleep(0.02)
                     # App answers with a freshly captured paused frame.
                     ws.send_bytes(MEDIA_HEADER.pack(1, 0.4, 9) + new_jpg)
                     ws.send_json({

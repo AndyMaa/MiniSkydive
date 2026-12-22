@@ -587,6 +587,9 @@ def test_asr_models_api_endpoints_and_qwen3_preset(tmp_path, monkeypatch):
 
 def test_windows_and_linux_modern_capsule_tts_toggle_and_card_settings(tmp_path, monkeypatch):
     """Verify Windows & Linux upgraded capsule UI: zero hardcoded URLs, 1-click TTS toggle, DWM polish, and Remote ASR/TTS save."""
+    repo_root = str(Path(__file__).resolve().parents[1])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
     import windows.miniskydive_win as win_mod
     import linux.miniskydive_linux as lin_mod
     from tests.test_strict_windows_simulation import _RecordingTk
