@@ -118,6 +118,7 @@ class _FakeWin32Env:
 
         self.sent_inputs: list[dict[str, Any]] = []
         self.esc_down = False
+        self.esc_polls = 0
         self.window_styles: dict[int, int] = {101: 0x00000008}
         self.dpi_aware = False
 
@@ -169,8 +170,10 @@ class _FakeWin32Env:
                 return count
 
             def GetAsyncKeyState(self, vk: int) -> int:
-                if vk == 0x1B and env.esc_down:
-                    return 0x8000
+                if vk == 0x1B:
+                    env.esc_polls += 1
+                    if env.esc_down:
+                        return 0x8000
                 return 0
 
             def GetParent(self, hwnd: int) -> int:
@@ -281,27 +284,39 @@ def test_strict_win32_gdi_capture_sendinput_and_esc_monitor(monkeypatch):
     esc_events: list[bool] = []
 
     async def run_esc_test():
-        mon = GlobalEscMonitor(asyncio.get_running_loop(), lambda is_dbl: esc_events.append(is_dbl))
+        async def wait_esc_polls(min_polls: int = 2) -> None:
+            target = fake.esc_polls + min_polls
+            for _ in range(100):
+                if fake.esc_polls >= target:
+                    break
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.01)
+
+        mon = GlobalEscMonitor(
+            asyncio.get_running_loop(),
+            lambda is_dbl: esc_events.append(is_dbl),
+            double_window_s=2.0,
+        )
         assert mon.start() is True
         try:
             # Synthetic `press esc` from WindowsExecutor sets `_LAST_SYNTHETIC_ESC_AT`
             await ex.execute(parse_action_line("press esc"), ref_frame)
             fake.esc_down = True
-            await asyncio.sleep(0.06)
+            await wait_esc_polls(2)
             fake.esc_down = False
-            await asyncio.sleep(0.05)
+            await wait_esc_polls(2)
             assert esc_events == [], f"Synthetic Esc should be ignored, got {esc_events}"
 
             # Wait past 200ms synthetic guard window, then press physical Esc twice!
-            await asyncio.sleep(0.22)
+            await asyncio.sleep(0.25)
             fake.esc_down = True
-            await asyncio.sleep(0.06)
+            await wait_esc_polls(2)
             fake.esc_down = False
-            await asyncio.sleep(0.08)
+            await wait_esc_polls(2)
             fake.esc_down = True
-            await asyncio.sleep(0.06)
+            await wait_esc_polls(2)
             fake.esc_down = False
-            await asyncio.sleep(0.08)
+            await wait_esc_polls(2)
             assert esc_events == [False, True], f"Expected [single, double] Esc, got {esc_events}"
         finally:
             mon.stop()
