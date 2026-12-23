@@ -1,6 +1,8 @@
-"""Regression tests for GitHub Issues #6, #7, #15, #16, and #17."""
 from __future__ import annotations
 
+
+# === test_github_issues_regression.py ===
+"""Regression tests for GitHub Issues #6, #7, #15, #16, and #17."""
 import asyncio
 import io
 import json

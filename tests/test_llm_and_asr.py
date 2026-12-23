@@ -1,6 +1,308 @@
-"""Tests for streaming partial VAD/ASR and speculative fast-model early execution."""
 from __future__ import annotations
 
+
+# === test_llm_dual_mode.py ===
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from skydive_agent.config import LLMConfig
+from skydive_agent.llm.client import UnifiedDualModeLLM
+
+
+def test_qwen4_and_deepseek_dialects_toggle_thinking_correctly():
+    qwen_llm = UnifiedDualModeLLM(LLMConfig(dialect="qwen4", model="Qwen4-35B-A3B"))
+    q_fast = qwen_llm.build_fast_action_payload([{"role": "user", "content": "hi"}])
+    assert q_fast["stream"] is True
+    assert q_fast["chat_template_kwargs"]["enable_thinking"] is False
+    assert "thinking" not in q_fast
+
+    q_ref = qwen_llm.build_low_reflect_payload([{"role": "user", "content": "reflect"}])
+    assert q_ref["stream"] is False
+    assert q_ref["reasoning_effort"] == "low"
+    assert q_ref["chat_template_kwargs"]["enable_thinking"] is True
+    assert q_ref["response_format"] == {"type": "json_object"}
+
+    ds_llm = UnifiedDualModeLLM(LLMConfig(dialect="deepseek", model="vision-model-fast"))
+    d_fast = ds_llm.build_fast_action_payload([{"role": "user", "content": "hi"}])
+    assert d_fast["stream"] is True
+    assert d_fast["chat_template_kwargs"] == {"enable_thinking": False, "thinking_mode": "chat"}
+
+    d_ref = ds_llm.build_low_reflect_payload([{"role": "user", "content": "reflect"}])
+    assert d_ref["stream"] is False
+    assert d_ref["temperature"] == 0.2
+    assert d_ref["response_format"] == {"type": "json_object"}
+    assert d_ref["chat_template_kwargs"] == {
+        "enable_thinking": True,
+        "thinking_mode": "thinking",
+        "reasoning_effort": "low",
+    }
+
+
+def test_sse_stream_and_low_reflection_mock_transport():
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode())
+        if body["stream"]:
+            sse = (
+                'data: {"choices":[{"delta":{"content":"click 500 500\\n"}}]}\n\n'
+                'data: {"choices":[],"usage":{"prompt_tokens":1024,"prompt_tokens_details":{"cached_tokens":900}}}\n\n'
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(200, content=sse.encode(), headers={"content-type": "text/event-stream"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "reasoning_content": "Checked screenshot",
+                            "content": json.dumps({
+                                "task_completed": True,
+                                "should_continue": False,
+                                "next_action_plan": "",
+                                "reason": "ok",
+                                "confidence": 0.95,
+                            }),
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 1400, "prompt_tokens_details": {"cached_tokens": 1024}},
+            },
+        )
+
+    async def run():
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        llm = UnifiedDualModeLLM(LLMConfig(dialect="qwen4"), http_client=http)
+        chunks = [c async for c in llm.stream_fast_action([{"role": "user", "content": "x"}])]
+        usage_fast = dict(llm.last_usage)
+        ref = await llm.reflect_low_thinking([{"role": "user", "content": "y"}])
+        await http.aclose()
+        return "".join(chunks), usage_fast, ref
+
+    text, usage_fast, ref = asyncio.run(run())
+    assert text == "click 500 500\n"
+    assert usage_fast["prompt_tokens_details"]["cached_tokens"] == 900
+    assert ref.usage["prompt_tokens_details"]["cached_tokens"] == 1024
+
+
+def test_fast_stream_raises_on_error_after_partial_action():
+    def handler(request: httpx.Request):
+        if request.method == "GET":
+            return httpx.Response(404)
+        sse = (
+            'data: {"choices":[{"delta":{"content":"click 100 2"}}]}\n\n'
+            'data: {"error":{"message":"upstream failed"}}\n\n'
+            'data: [DONE]\n\n'
+        )
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            llm = UnifiedDualModeLLM(LLMConfig(), http_client=http)
+            stream = llm.stream_fast_action([{"role": "user", "content": "x"}])
+            assert await anext(stream) == "click 100 2"
+            with pytest.raises(RuntimeError, match="Fast action LLM stream error"):
+                await anext(stream)
+
+    asyncio.run(run())
+
+
+# === test_llm_fallback.py ===
+"""Tests for automatic LLM failover when the primary endpoint becomes unreachable."""
+import asyncio
+import json
+
+import httpx
+
+from skydive_agent.config import LLMConfig, load_config
+from skydive_agent.llm.client import UnifiedDualModeLLM
+
+
+def test_load_config_reads_sibling_env_local_fallback(tmp_path, monkeypatch):
+    for k in (
+        "SKYDIVE_API_BASE_URL",
+        "SKYDIVE_MODEL",
+        "SKYDIVE_API_TOKEN",
+        "SKYDIVE_FALLBACK_API_BASE_URL",
+        "SKYDIVE_FALLBACK_MODEL",
+        "SKYDIVE_FALLBACK_API_TOKEN",
+    ):
+        monkeypatch.delenv(k, raising=False)
+
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[llm]\nbase_url = "http://127.0.0.1:8002/v1"\nmodel = "primary-m"\n', encoding="utf-8")
+    (tmp_path / ".env.local").write_text(
+        'SKYDIVE_FALLBACK_API_BASE_URL="https://api.example.com/v1"\n'
+        'SKYDIVE_FALLBACK_MODEL="fallback-flash"\n'
+        'SKYDIVE_FALLBACK_API_TOKEN="dummy-token-123"\n',
+        encoding="utf-8",
+    )
+
+    cfg = load_config(cfg_file)
+    assert cfg.llm.base_url == "http://127.0.0.1:8002/v1"
+    assert cfg.llm.fallback_base_url == "https://api.example.com/v1"
+    assert cfg.llm.fallback_model == "fallback-flash"
+    assert cfg.llm.fallback_api_key_value == "dummy-token-123"
+
+
+def test_stream_fast_action_and_reflect_auto_failover_when_primary_offline():
+    seen: list[tuple[str, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/_dedup_health"):
+            return httpx.Response(404)
+        if url.startswith("http://127.0.0.1:19999/"):
+            raise httpx.ConnectError("Connection refused", request=request)
+        body = json.loads(request.content.decode())
+        seen.append((url, body["model"], request.headers.get("Authorization", "")))
+        if body.get("stream"):
+            sse = (
+                'data: {"choices":[{"delta":{"content":"say \\"ok\\"\\ndone \\"ok\\""}}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(200, text=sse, headers={"Content-Type": "text/event-stream"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"task_completed": true, "should_continue": false, "next_action_plan": ""}'
+                        }
+                    }
+                ]
+            },
+        )
+
+    cfg = LLMConfig(
+        base_url="http://127.0.0.1:19999/v1",
+        model="primary-h800",
+        fallback_base_url="https://fallback.example.com/v1",
+        fallback_model="fallback-flash",
+        fallback_api_key_value="dummy-secret-key",
+    )
+
+    async def _run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            llm = UnifiedDualModeLLM(cfg, http_client=client)
+            chunks = []
+            async for delta in llm.stream_fast_action([{"role": "user", "content": "hi"}]):
+                chunks.append(delta)
+            assert "say" in "".join(chunks)
+            res = await llm.reflect_low_thinking([{"role": "user", "content": "check"}])
+            assert '"task_completed": true' in res.content
+
+    asyncio.run(_run())
+    assert len(seen) == 2
+    assert all(url == "https://fallback.example.com/v1/chat/completions" for url, _, _ in seen)
+    assert all(model == "fallback-flash" for _, model, _ in seen)
+    assert all(auth == "Bearer dummy-secret-key" for _, _, auth in seen)
+
+
+# === test_local_asr.py ===
+"""Tests for built-in LocalSenseVoiceASR and live DynamicASR hot-switching (local <-> remote HTTP)."""
+import asyncio
+import wave
+from pathlib import Path
+
+import httpx
+import pytest
+
+from skydive_agent.audio.asr import (
+    ASREvent,
+    DynamicASR,
+    HttpFastASR,
+    LocalSenseVoiceASR,
+    make_asr,
+    resolve_sensevoice_dir,
+)
+from skydive_agent.config import ASRConfig
+
+
+class _StubLocalASR(LocalSenseVoiceASR):
+    def __init__(self, cfg: ASRConfig):
+        super().__init__(cfg, auto_download=False)
+        self.calls = 0
+
+    async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
+        self.calls += 1
+        return ASREvent(text="本地语音识别成功", is_final=True, elapsed_ms=18.5)
+
+
+def test_dynamic_asr_hot_switches_between_local_and_remote_http() -> None:
+    cfg = ASRConfig(
+        mode="local",
+        endpoint="https://asr.example.com/v1/audio/transcriptions",
+        model="FunAudioLLM/SenseVoiceSmall",
+        api_key_value="sk-remote-asr-key",
+    )
+    seen_auth: list[str | None] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_auth.append(req.headers.get("authorization"))
+        return httpx.Response(200, json={"text": "remote api ok"})
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as hc:
+            stub_local = _StubLocalASR(cfg)
+            remote_http = HttpFastASR(cfg, http_client=hc)
+            dyn = DynamicASR(cfg, local_asr=stub_local, http_asr=remote_http)
+
+            # 1. Local built-in mode active by default
+            assert dyn.name == "local:sensevoice-int8"
+            ev1 = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+            assert ev1.text == "本地语音识别成功" and stub_local.calls == 1 and not seen_auth
+
+            # 2. Hot-switch live to remote HTTP API -> uses independent ASR key
+            cfg.mode = "http"
+            assert dyn.name == "http:FunAudioLLM/SenseVoiceSmall"
+            ev2 = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+            assert ev2.text == "remote api ok" and seen_auth == ["Bearer sk-remote-asr-key"]
+
+            # 3. Hot-switch back to local built-in mode
+            cfg.mode = "local"
+            ev3 = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+            assert ev3.text == "本地语音识别成功" and stub_local.calls == 2
+
+    asyncio.run(_run())
+
+
+def test_make_asr_returns_dynamic_dispatcher_for_local_and_http() -> None:
+    d_local = make_asr(ASRConfig(mode="local"))
+    assert isinstance(d_local, DynamicASR) and d_local.name == "local:sensevoice-int8"
+    d_http = make_asr(ASRConfig(mode="http", model="whisper-1"))
+    assert isinstance(d_http, DynamicASR) and d_http.name == "http:whisper-1"
+
+
+def test_real_local_sensevoice_if_model_cached() -> None:
+    model_dir = resolve_sensevoice_dir()
+    if not ((model_dir / "model.int8.onnx").is_file() and (model_dir / "tokens.txt").is_file()):
+        pytest.skip("SenseVoice int8 model not pre-cached on this machine")
+    cfg = ASRConfig(mode="local", local_model_dir=str(model_dir))
+    asr = LocalSenseVoiceASR(cfg, auto_download=False)
+    # 0.5s silence returns empty string without error and verifies ONNX session loads cleanly
+    ev = asyncio.run(asr.transcribe(b"\x00\x00" * 8000, 16000))
+    assert isinstance(ev.text, str) and ev.elapsed_ms < 5000.0
+
+
+def test_app_bundle_config_redirects_runs_dir_outside_readonly_bundle(tmp_path: Path) -> None:
+    from skydive_agent.config import load_config
+
+    bundle_backend = tmp_path / "MiniSkydive.app" / "Contents" / "Resources" / "backend"
+    bundle_backend.mkdir(parents=True)
+    cfg_file = bundle_backend / "config.toml"
+    cfg_file.write_text('[context]\nruns_dir = "runs"\n', encoding="utf-8")
+
+    cfg = load_config(cfg_file)
+    assert ".app/Contents/" not in Path(cfg.context.runs_dir).as_posix()
+    assert Path(cfg.context.runs_dir).as_posix().endswith("/runs")
+
+
+# === test_streaming_partial_asr.py ===
+"""Tests for streaming partial VAD/ASR and speculative fast-model early execution."""
 import asyncio
 import json
 import struct

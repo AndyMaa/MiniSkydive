@@ -592,7 +592,7 @@ def test_windows_and_linux_modern_capsule_tts_toggle_and_card_settings(tmp_path,
         sys.path.insert(0, repo_root)
     import windows.miniskydive_win as win_mod
     import linux.miniskydive_linux as lin_mod
-    from tests.test_strict_windows_simulation import _RecordingTk
+    from tests.test_windows_and_android import _RecordingTk
 
     monkeypatch.setattr(win_mod, "_win_settings_path", lambda: tmp_path / "win_settings.json")
     monkeypatch.setattr(lin_mod, "_linux_settings_path", lambda: tmp_path / "lin_settings.json")
