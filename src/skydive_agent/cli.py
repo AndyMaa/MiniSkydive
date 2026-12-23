@@ -5,19 +5,15 @@ import argparse
 import asyncio
 import io
 import json
+import os
 import sys
-import uvicorn
-from PIL import Image, ImageDraw
 
-from .agent.runtime import SkyDiveRuntime
-from .api.server import create_app
-from .audio.asr import MockASR
-from .audio.asr_server import ASRServerConfig, create_asr_app
-from .audio.mic import list_input_devices, run_voice_client
 from .config import load_config
 
 
 def _make_synthetic_screen(label: str = "Desktop Ready") -> bytes:
+    from PIL import Image, ImageDraw
+
     im = Image.new("RGB", (896, 560), (245, 247, 250))
     draw = ImageDraw.Draw(im)
     draw.rectangle([20, 20, 876, 80], fill=(35, 42, 56))
@@ -85,6 +81,14 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "serve":
         from pathlib import Path
 
+        print(
+            f"[MiniSkydive] Booting local runtime (pid={os.getpid()}, python={sys.version.split()[0]}, platform={sys.platform})...",
+            flush=True,
+        )
+        import uvicorn
+
+        from .api.server import create_app
+
         cfg_arg = args.config if (args.config != "config.toml" or Path(args.config).is_file()) else None
         cfg = load_config(cfg_arg)
         if args.host:
@@ -111,10 +115,25 @@ def main(argv: list[str] | None = None) -> None:
             cfg.agent.device_target = "android" if args.target == "phone" else args.target
         if args.adb_serial:
             cfg.agent.adb_serial = args.adb_serial
-        uvicorn.run(create_app(cfg), host=cfg.server.host, port=cfg.server.port)
+        if cfg.vad.backend.strip().lower() == "silero":
+            try:
+                import onnxruntime as _ort  # noqa: F401
+            except Exception as exc:
+                print(
+                    f"[MiniSkydive] Warning: onnxruntime unavailable ({exc}); falling back to built-in EnergyVAD.",
+                    flush=True,
+                )
+                cfg.vad.backend = "energy"
+        app = create_app(cfg)
+        print(f"[MiniSkydive] Starting HTTP/WS server on http://{cfg.server.host}:{cfg.server.port} ...", flush=True)
+        uvicorn.run(app, host=cfg.server.host, port=cfg.server.port)
         return
 
     if args.cmd == "asr-serve":
+        import uvicorn
+
+        from .audio.asr_server import ASRServerConfig, create_asr_app
+
         app = create_asr_app(
             ASRServerConfig(backend=args.backend, model=args.model, device=args.device, language=args.language)
         )
@@ -122,6 +141,8 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.cmd == "mic":
+        from .audio.mic import list_input_devices, run_voice_client
+
         if args.list_devices:
             for d in list_input_devices():
                 print(d)
@@ -131,6 +152,9 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.cmd == "smoke":
+        from .agent.runtime import SkyDiveRuntime
+        from .audio.asr import MockASR
+
         cfg = load_config(args.config)
         cfg.agent.max_steps_per_task = args.max_steps
         cfg.agent.dry_run = True

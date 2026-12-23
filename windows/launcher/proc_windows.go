@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"fmt"
 	"os/exec"
 	"syscall"
 )
@@ -14,4 +15,14 @@ func ConfigureBackgroundProcess(cmd *exec.Cmd) {
 		HideWindow:    true,
 		CreationFlags: createNoWindow,
 	}
+}
+
+func TerminateProcessTree(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	killCmd := exec.Command("taskkill.exe", "/T", "/F", "/PID", fmt.Sprintf("%d", cmd.Process.Pid))
+	ConfigureBackgroundProcess(killCmd)
+	_ = killCmd.Run()
+	_ = cmd.Process.Kill()
 }

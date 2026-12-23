@@ -96,8 +96,10 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
+$RunsDir = Join-Path $Root "runs"
+New-Item -ItemType Directory -Force -Path $RunsDir | Out-Null
 $VenvPy = Join-Path $Root ".venv\Scripts\python.exe"
-$ReadyStamp = Join-Path $Root ".venv\.miniskydive_win_ready"
+$ReadyStamp = Join-Path $Root ".venv\.miniskydive_win_ready_v2"
 $AppSupport = Join-Path $env:LOCALAPPDATA "MiniSkydive\models"
 New-Item -ItemType Directory -Force -Path $AppSupport | Out-Null
 $BundledVad = Join-Path $Root "models\silero_vad.onnx"
@@ -106,52 +108,79 @@ if ((Test-Path $BundledVad) -and !(Test-Path $DestVad)) {
     Copy-Item $BundledVad $DestVad -Force
 }
 
+$SrcDir = Join-Path $Root "src"
 if ((Test-Path $ReadyStamp) -and (Test-Path $VenvPy)) {
-    exit 0
+    $env:PYTHONPATH = $SrcDir
+    & $VenvPy -c "import skydive_agent, uvicorn, starlette, httpx, PIL" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        exit 0
+    }
+    Remove-Item -Force $ReadyStamp -ErrorAction SilentlyContinue
 }
 
 Write-Host "==> MiniSkydive first-launch setup (Windows 10/11)..." -ForegroundColor Cyan
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-# Fast path: if Python 3.11+ is already installed on Windows, build .venv directly without needing GitHub access
+# Fast path: if a real Python 3.11+ (excluding Microsoft Store WindowsApps stub) is installed AND bundled uv.exe is absent
+$FoundUv = Get-ChildItem -Path (Join-Path $Root "runtime") -Recurse -Filter "uv.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
 $SysPy = $null
 foreach ($cand in @("py -3.12", "py -3.11", "python")) {
     try {
-        $ver = Invoke-Expression "$cand -c `"import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}' if sys.version_info >= (3,11) else '')`"" 2>$null
-        if ($ver) { $SysPy = $cand; break }
+        $probe = Invoke-Expression "$cand -c `"import sys, venv; exe = sys.executable or ''; ok = (sys.version_info >= (3,11)) and ('WindowsApps' not in exe); print(exe if ok else '')`"" 2>$null
+        if ($probe -and ($LASTEXITCODE -eq 0)) { $SysPy = $cand; break }
     } catch {}
 }
 
-if ($SysPy -and !(Get-Command uv -ErrorAction SilentlyContinue)) {
+if ($SysPy -and !$FoundUv -and !(Get-Command uv -ErrorAction SilentlyContinue)) {
     Write-Host "[..] Using system Python ($SysPy) to create isolated environment..."
     Invoke-Expression "$SysPy -m venv `"$Root\.venv`""
-    & $VenvPy -m pip install --timeout 15 --index-url "https://pypi.tuna.tsinghua.edu.cn/simple" --upgrade pip
-    & $VenvPy -m pip install --timeout 20 --index-url "https://pypi.tuna.tsinghua.edu.cn/simple" -e $Root mss
+    if (($LASTEXITCODE -ne 0) -or !(Test-Path $VenvPy)) {
+        throw "System Python venv creation failed (exit $LASTEXITCODE)"
+    }
+    & $VenvPy -m pip install --timeout 20 --index-url "https://pypi.tuna.tsinghua.edu.cn/simple" --upgrade pip
+    & $VenvPy -m pip install --timeout 30 --index-url "https://pypi.tuna.tsinghua.edu.cn/simple" -e $Root mss
     if ($LASTEXITCODE -ne 0) {
-        & $VenvPy -m pip install --timeout 25 -e $Root mss
+        & $VenvPy -m pip install --timeout 35 -e $Root mss
+        if ($LASTEXITCODE -ne 0) {
+            throw "pip install of MiniSkydive dependencies failed (exit $LASTEXITCODE)"
+        }
     }
 } else {
-    $env:UV_HTTP_TIMEOUT = "25"
+    $env:UV_HTTP_TIMEOUT = "35"
     $env:UV_DEFAULT_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple"
-    $FoundUv = Get-ChildItem -Path (Join-Path $Root "runtime") -Recurse -Filter "uv.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
     if (!(Get-Command uv -ErrorAction SilentlyContinue) -and !$FoundUv) {
         Write-Host "[..] Downloading standalone uv Python manager..."
         $UvZip = Join-Path $env:TEMP "miniskydive-uv.zip"
-        Invoke-WebRequest -TimeoutSec 20 -Uri "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip" -OutFile $UvZip
+        Invoke-WebRequest -TimeoutSec 25 -Uri "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip" -OutFile $UvZip
         Expand-Archive -Path $UvZip -DestinationPath (Join-Path $Root "runtime") -Force
         $FoundUv = Get-ChildItem -Path (Join-Path $Root "runtime") -Recurse -Filter "uv.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
     }
     $UvCmd = if ($FoundUv) { $FoundUv.FullName } else { "uv" }
 
     & $UvCmd venv --python 3.12 (Join-Path $Root ".venv")
-    if ($LASTEXITCODE -ne 0) {
+    if (($LASTEXITCODE -ne 0) -or !(Test-Path $VenvPy)) {
         $env:UV_PYTHON_INSTALL_MIRROR = "https://gh-proxy.com/https://github.com/astral-sh/python-build-standalone/releases/download"
         & $UvCmd venv --python 3.12 (Join-Path $Root ".venv")
+        if (($LASTEXITCODE -ne 0) -or !(Test-Path $VenvPy)) {
+            throw "uv Python 3.12 environment creation failed (exit $LASTEXITCODE)"
+        }
     }
     & $UvCmd pip install --python $VenvPy --index-url "https://pypi.tuna.tsinghua.edu.cn/simple" -e $Root mss
     if ($LASTEXITCODE -ne 0) {
+        Remove-Item Env:\UV_DEFAULT_INDEX -ErrorAction SilentlyContinue
         & $UvCmd pip install --python $VenvPy -e $Root mss
+        if ($LASTEXITCODE -ne 0) {
+            throw "uv pip install of MiniSkydive dependencies failed (exit $LASTEXITCODE)"
+        }
     }
+}
+
+Write-Host "[..] Pre-compiling bytecode & verifying runtime imports..."
+$env:PYTHONPATH = $SrcDir
+& $VenvPy -m compileall -q $SrcDir 2>$null
+& $VenvPy -c "import skydive_agent, uvicorn, starlette, httpx, PIL; print('MINISKYDIVE_RUNTIME_VERIFIED')"
+if ($LASTEXITCODE -ne 0) {
+    throw "MiniSkydive runtime import verification failed (exit $LASTEXITCODE)"
 }
 
 Set-Content -Path $ReadyStamp -Value (Get-Date -Format o)
@@ -165,8 +194,12 @@ Set sh = CreateObject("WScript.Shell")
 root = fso.GetParentFolderName(WScript.ScriptFullName)
 sh.CurrentDirectory = root
 
-readyStamp = root & "\.venv\.miniskydive_win_ready"
-pyw = root & "\.venv\Scripts\pythonw.exe"
+If fso.FileExists(root & "\MiniSkydive.exe") Then
+    sh.Run """" & root & "\MiniSkydive.exe""", 0, False
+    WScript.Quit 0
+End If
+
+readyStamp = root & "\.venv\.miniskydive_win_ready_v2"
 py = root & "\.venv\Scripts\python.exe"
 
 If Not fso.FileExists(readyStamp) Or Not fso.FileExists(py) Then
@@ -177,11 +210,9 @@ If Not fso.FileExists(readyStamp) Or Not fso.FileExists(py) Then
     End If
 End If
 
-' Start local brain in background (windowless)
-sh.Run """" & pyw & """ -m skydive_agent.cli serve --config """ & root & "\config.toml"" --target windows --live --host 127.0.0.1 --port 8790", 0, False
-WScript.Sleep 1800
-' Launch floating companion bar + click-through overlay
-sh.Run """" & pyw & """ """ & root & "\windows\miniskydive_win.py"" --url ws://127.0.0.1:8790/v1/session", 0, False
+sh.Run """" & py & """ -m skydive_agent.cli serve --config """ & root & "\config.toml"" --target windows --live --host 127.0.0.1 --port 8790", 0, False
+WScript.Sleep 3500
+sh.Run """" & py & """ """ & root & "\windows\miniskydive_win.py"" --url ws://127.0.0.1:8790/v1/session --owns-backend", 0, False
 VBS
 
 # 1-click Desktop Shortcut creator with MiniSkydive.ico
