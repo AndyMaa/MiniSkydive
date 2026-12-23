@@ -683,11 +683,13 @@ class AndroidExecutor:
                 # Keep swipe inside safe 12%..88% interior so we never trigger edge-back or status-bar pull
                 sx = max(int(dw * 0.12), min(int(dw * 0.88), px))
                 sy = max(int(dh * 0.15), min(int(dh * 0.85), py))
-                # Desktop wheel convention: dy < 0 scrolls DOWN (finger swipes UP on touchscreen)
+                # Protocol convention (agent/prompts.py): DY>0 scrolls DOWN, DX>0 scrolls RIGHT (pixels).
+                # Touch screens invert the gesture: swiping the finger UP scrolls content DOWN, and
+                # swiping LEFT scrolls content RIGHT.
                 step_y = int(max(1, min(10, abs(dy))) / 5.0 * (dh * 0.34)) if dy != 0 else 0
                 step_x = int(max(1, min(10, abs(dx))) / 5.0 * (dw * 0.34)) if dx != 0 else 0
-                ex = sx + (step_x if dx > 0 else -step_x)
-                ey = sy + (step_y if dy > 0 else -step_y)
+                ex = sx + (-step_x if dx > 0 else step_x)
+                ey = sy + (-step_y if dy > 0 else step_y)
                 ex = max(int(dw * 0.08), min(int(dw * 0.92), ex))
                 ey = max(int(dh * 0.10), min(int(dh * 0.90), ey))
                 await self._adb_shell(adb, target, f"input swipe {sx} {sy} {ex} {ey} 280")

@@ -121,6 +121,17 @@ class SharedKVCacheMemory32K:
     def prefix_epoch(self) -> int:
         return self._prefix_epoch
 
+    def set_system_prompt(self, system_prompt: str) -> bool:
+        """Update Message 0 only when the prompt actually changes (e.g. target switch)."""
+        if system_prompt == self.system_prompt:
+            return False
+        self.system_prompt = system_prompt
+        self._prefix_epoch += 1
+        if self._turns:
+            self._needs_prefill = True
+        self._last_cached_tokens = None
+        return True
+
     def clear(self) -> None:
         self._turns.clear()
         self._archived_lines.clear()

@@ -25,6 +25,8 @@ if [ -n "$PYTHON_BIN" ] && "$PYTHON_BIN" -m venv --help >/dev/null 2>&1; then
   "$PYTHON_BIN" -m venv "$ROOT/.venv"
   "$ROOT/.venv/bin/python" -m pip install --upgrade pip
   "$ROOT/.venv/bin/python" -m pip install -e "$ROOT" mss
+  # Install Silero VAD ONNX weights WITHOUT pulling 2GB PyTorch
+  "$ROOT/.venv/bin/python" -m pip install --no-deps silero-vad
 else
   if ! command -v uv >/dev/null 2>&1; then
     curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -32,6 +34,19 @@ else
   fi
   uv venv --python 3.12 "$ROOT/.venv"
   uv pip install --python "$ROOT/.venv/bin/python" -e "$ROOT" mss
+  # Install Silero VAD ONNX weights WITHOUT pulling 2GB PyTorch
+  uv pip install --python "$ROOT/.venv/bin/python" --no-deps silero-vad
+fi
+
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  echo "[..] Verifying local Silero ONNX VAD..."
+  "$ROOT/.venv/bin/python" -c "
+from skydive_agent.audio.vad import make_vad
+from skydive_agent.config import load_config
+cfg = load_config('config.toml')
+vad = make_vad(cfg.vad)
+print('[OK] Local VAD backend ready:', vad.backend_name)
+"
 fi
 
 date -Iseconds > "$ROOT/.venv/.miniskydive_linux_ready"

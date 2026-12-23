@@ -464,6 +464,7 @@ def test_fast_closed_loop_runs_multiple_steps_before_single_slow_reflect(tmp_pat
 and slow-model controlled bash execution (`run_bash`)."""
 import asyncio
 import json
+import sys
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -611,8 +612,9 @@ class _RecallAndBashSlowLLM:
                 content='{"task_completed": false, "should_continue": true, "next_action_plan": "recall_history last 10m"}'
             )
         if n == 2:
+            bash_cmd = "findstr /n . history.txt events.jsonl" if sys.platform == "win32" else "wc -l history.txt events.jsonl"
             return LLMCallResult(
-                content='{"task_completed": false, "should_continue": true, "next_action_plan": "run_bash wc -l history.txt events.jsonl"}'
+                content=json.dumps({"task_completed": False, "should_continue": True, "next_action_plan": f"run_bash {bash_cmd}"})
             )
         return LLMCallResult(
             content='{"task_completed": true, "should_continue": false, "next_action_plan": ""}'
@@ -695,11 +697,12 @@ def test_fast_escalate_hands_project_inspection_directly_to_slow_bash(tmp_path: 
         async def reflect_low_thinking(self, messages: list[dict[str, Any]]) -> LLMCallResult:
             self.slow_n += 1
             if self.slow_n == 1:
+                bash_cmd = f'dir "{tmp_path}"' if sys.platform == "win32" else f"ls {tmp_path}"
                 return LLMCallResult(
                     content=json.dumps({
                         "task_completed": False,
                         "should_continue": True,
-                        "next_action_plan": f"run_bash ls {tmp_path}",
+                        "next_action_plan": f"run_bash {bash_cmd}",
                     })
                 )
             return LLMCallResult(

@@ -573,6 +573,8 @@ class SkydiveAppSession:
         self._asr_tasks: set[asyncio.Task[Any]] = set()
         self._asr_in_flight: int = 0
         self._utterance_gen: int = 0
+        self._speech_cancel_gen: int = 0
+        self._early_dispatch_tasks: set[asyncio.Task[Any]] = set()
         self._partial_asr_task: asyncio.Task[Any] | None = None
         self._last_partial_text: str = ""
         self._early_acted_count: int = 0
@@ -1106,7 +1108,10 @@ class SkydiveAppSession:
         ):
             try:
                 await asyncio.wait_for(asyncio.shield(self.runtime._active_task), timeout=0.6)
-            except (TimeoutError, BaseException):
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+            except Exception:
                 pass
         if source != "voice":
             self._pending_asr_elapsed_ms = None
@@ -1153,9 +1158,20 @@ class SkydiveAppSession:
             t.cancel()
         self._partial_asr_task = None
 
+    def _discard_pending_speech(self) -> None:
+        self._speech_cancel_gen += 1
+        self._utterance_gen += 1
+        self._cancel_partial_asr()
+        self._ptt_audio.clear()
+        self.runtime.vad.reset()
+        for task in self._asr_tasks | self._early_dispatch_tasks:
+            task.cancel()
+
     def _spawn_partial_asr_job(self, pcm16k: bytes, gen: int) -> None:
         if self._partial_asr_task is not None and not self._partial_asr_task.done():
             return
+
+        cancel_gen = self._speech_cancel_gen
 
         async def _run_partial() -> None:
             try:
@@ -1171,7 +1187,7 @@ class SkydiveAppSession:
 
                 cleaned_len = len(partial.strip("。，！？,.!?…~～、 "))
                 cfg_a = self.runtime.cfg.agent
-                has_instant = match_instant_partial_prep(partial) is not None
+                has_instant = match_instant_partial_prep(partial, target=self._resolved_target()) is not None
                 if (
                     cfg_a.early_action_on_partial
                     and (
@@ -1191,6 +1207,8 @@ class SkydiveAppSession:
                     else:
                         async def _dispatch_early(p_text: str) -> None:
                             try:
+                                if cancel_gen != self._speech_cancel_gen:
+                                    return
                                 res = await self.runtime.submit_partial_speech(p_text, wait=False)
                                 if res.get("status") in ("early_acted", "early_started"):
                                     self._early_acted_count += 1
@@ -1202,7 +1220,9 @@ class SkydiveAppSession:
                                 print(f"[EARLY ACTION WARN] {exc_e}", flush=True)
 
                         # Fire asynchronously so subsequent mid-sentence partial ASR chunks are NEVER blocked by open_app/open_url!
-                        asyncio.create_task(_dispatch_early(partial))
+                        task = asyncio.create_task(_dispatch_early(partial))
+                        self._early_dispatch_tasks.add(task)
+                        task.add_done_callback(self._early_dispatch_tasks.discard)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1213,22 +1233,28 @@ class SkydiveAppSession:
 
     def _spawn_asr_job(self, pcm16k: bytes) -> None:
         self._asr_in_flight += 1
+        cancel_gen = self._speech_cancel_gen
 
         async def _run() -> None:
             try:
                 asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                if cancel_gen != self._speech_cancel_gen:
+                    return
                 transcript = asr_ev.text.strip()
                 print(f"[ASR] {asr_ev.elapsed_ms:.0f}ms -> {transcript!r}", flush=True)
                 if transcript and not _is_voice_filler(transcript):
                     self._pending_asr_elapsed_ms = float(asr_ev.elapsed_ms)
                     await self.emit("live.transcript", role="user", text=transcript, final=True)
-                    await self._start_task(transcript, source="voice")
+                    if cancel_gen == self._speech_cancel_gen:
+                        await self._start_task(transcript, source="voice")
                 else:
                     if transcript:
                         print(f"[ASR] Ignored filler noise: {transcript!r}", flush=True)
                     self.runtime.set_soft_pause(False)
                     await self.set_label("Listening" if self.live_on else "Idle")
             except Exception as exc:
+                if cancel_gen != self._speech_cancel_gen:
+                    return
                 self.runtime.set_soft_pause(False)
                 print(f"[ASR ERROR] {exc}", flush=True)
                 await self.emit(
@@ -1237,12 +1263,14 @@ class SkydiveAppSession:
                     message=f"Voice transcription unavailable: {str(exc)[:100]}",
                 )
                 await self.set_label("Listening" if self.live_on else "Idle")
-            finally:
-                self._asr_in_flight = max(0, self._asr_in_flight - 1)
 
-        t = asyncio.create_task(_run())
-        self._asr_tasks.add(t)
-        t.add_done_callback(self._asr_tasks.discard)
+        def done(task: asyncio.Task[Any]) -> None:
+            self._asr_tasks.discard(task)
+            self._asr_in_flight -= 1
+
+        task = asyncio.create_task(_run())
+        self._asr_tasks.add(task)
+        task.add_done_callback(done)
 
     async def handle_binary(self, raw: bytes) -> None:
         if len(raw) < MEDIA_HEADER.size:
@@ -1371,6 +1399,10 @@ class SkydiveAppSession:
         if etype == "media.frame.meta":
             if self._resolved_target() == "android":
                 return
+            seq = d.get("seq")
+            frame = self._app_frames_by_seq.get(seq) if type(seq) is int else self.latest_app_frame
+            if frame is None:
+                return
             if isinstance(d.get("display"), int):
                 self.display_id = d["display"]
             raw_bounds = d.get("display_bounds")
@@ -1398,13 +1430,13 @@ class SkydiveAppSession:
                 except (TypeError, ValueError):
                     pass
             if self._realtime_active():
-                if self.live_on and self.latest_app_frame is not None:
+                if self.live_on:
                     await self._ensure_realtime_bridge().push_frame(
-                        self.latest_app_frame,
+                        frame,
                         float(d.get("change_ratio") or 0.0),
                     )
                 return
-            await self._maybe_trigger_screen_watch(d)
+            await self._maybe_trigger_screen_watch(d, frame_override=frame)
             return
 
         if etype == "media.frame.result":
@@ -1491,11 +1523,7 @@ class SkydiveAppSession:
         if etype == "live.stop":
             await self.interrupt_tts("live_stop")
             self.live_on = False
-            self._utterance_gen += 1
-            self._cancel_partial_asr()
-            self.runtime.vad.reset()
-            for t in list(self._asr_tasks):
-                t.cancel()
+            self._discard_pending_speech()
             if self._realtime is not None:
                 await self._realtime.cancel_current(reason="live_stop")
             if self.runtime._state == "watching":
@@ -1521,6 +1549,7 @@ class SkydiveAppSession:
             return
 
         if etype == "computer.input.nack":
+            self._discard_pending_speech()
             scope = str(d.get("scope", "user"))
             await self.interrupt_tts(f"nack:{scope}")
             self._watch_paused_by_escape = True
@@ -1731,10 +1760,7 @@ class SkydiveAppSession:
 
     async def _handle_global_esc(self, is_double: bool) -> None:
         self._watch_paused_by_escape = True
-        self._utterance_gen += 1
-        self._cancel_partial_asr()
-        for t in list(self._asr_tasks):
-            t.cancel()
+        self._discard_pending_speech()
         if self._realtime is not None:
             await self._realtime.cancel_current(reason="user_esc")
         await self.runtime.stop_current(reason="user_esc")
@@ -1777,10 +1803,7 @@ class SkydiveAppSession:
             if self._esc_monitor is not None:
                 self._esc_monitor.stop()
                 self._esc_monitor = None
-            self._utterance_gen += 1
-            self._cancel_partial_asr()
-            for t in list(self._asr_tasks):
-                t.cancel()
+            self._discard_pending_speech()
             if self._realtime is not None:
                 await self._realtime.aclose()
                 self._realtime = None

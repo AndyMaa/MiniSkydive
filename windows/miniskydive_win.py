@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -403,6 +404,29 @@ def _apply_window_visual_polish(
         _apply_x11_rounded_capsule_shape(wid, int(width), int(height), radius=radius)
 
 
+class _FramePublisher:
+    """Assign frame IDs at publication, not across asynchronous capture."""
+
+    def __init__(self, ws: Any, t0: float) -> None:
+        self._ws = ws
+        self._t0 = t0
+        self._seq = 0
+        self._lock = asyncio.Lock()
+        self.latest: ScreenFrame | None = None
+
+    async def publish(self, frame: ScreenFrame, event_type: str, **data: Any) -> None:
+        # Both the video loop and the on-demand response use this path.
+        # Keep the JPEG and its reference paired while websocket.send yields.
+        async with self._lock:
+            self._seq += 1
+            frame = replace(frame, seq=self._seq)
+            await self._ws.send(
+                MEDIA_HEADER.pack(1, time.monotonic() - self._t0, frame.seq) + frame.jpeg_bytes
+            )
+            self.latest = frame
+            await self._ws.send(json.dumps({"type": event_type, "data": {**data, "seq": frame.seq}}))
+
+
 class MiniSkydiveWindowsClient:
     def __init__(
         self,
@@ -751,9 +775,9 @@ class MiniSkydiveWindowsClient:
             except Exception:
                 pass
 
-    def _apply_status_badge(self, lbl: str) -> None:
+    def _apply_status_badge(self, lbl: str, label: str | None = None) -> None:
         self.status_label = lbl
-        low = lbl.lower()
+        low = (label or lbl).lower()
         is_work = low in ("working", "action", "thinking", "planning", "search", "tool")
         if is_work:
             pill_bg, pill_bd, dot_col, txt_col = "#0C2A42", "#0EA5E9", "#38BDF8", "#BAE6FD"
@@ -765,12 +789,16 @@ class MiniSkydiveWindowsClient:
             pill_bg, pill_bd, dot_col, txt_col = "#182238", "#334155", "#94A3B8", "#CBD5E1"
         else:
             pill_bg, pill_bd, dot_col, txt_col = "#0D2E26", "#10B981", "#34D399", "#A7F3D0"
-        self.status_pill.configure(bg=pill_bg, highlightbackground=pill_bd)
+        status_pill = getattr(self, "status_pill", None)
+        if status_pill is not None:
+            status_pill.configure(bg=pill_bg, highlightbackground=pill_bd)
         self.dot_lbl.configure(fg=dot_col, bg=pill_bg)
-        self.state_lbl.configure(text=lbl.upper()[:12], fg=txt_col, bg=pill_bg)
+        self.state_lbl.configure(fg=txt_col, bg=pill_bg)
+        self.state_lbl.configure(text=lbl.upper()[:12])
         if is_work and not self.task_active:
             self.task_active = True
-            self.stop_btn.pack(side="right", before=self.entry_wrap, padx=self._sp(3), pady=self._sp(10))
+            before_w = getattr(self, "entry_wrap", None) or getattr(self, "entry", None)
+            self.stop_btn.pack(side="right", before=before_w, padx=self._sp(3), pady=self._sp(10))
         elif not is_work and self.task_active:
             self.task_active = False
             self.stop_btn.pack_forget()
@@ -1681,7 +1709,8 @@ class MiniSkydiveWindowsClient:
             except queue.Empty:
                 break
             if kind == "status":
-                self._apply_status_badge(str(payload))
+                label, detail = payload if isinstance(payload, tuple) else (str(payload), None)
+                self._apply_status_badge(detail or label, label)
             elif kind == "live_state":
                 if isinstance(payload, dict):
                     self._apply_live_state(bool(payload.get("on", False)), status_hint=payload.get("status_hint"))
@@ -1843,7 +1872,6 @@ class MiniSkydiveWindowsClient:
         _ensure_loopback_no_proxy()
         self.net_loop = asyncio.get_running_loop()
         self._live_state_event = asyncio.Event()
-        seq = 0
         t0 = time.monotonic()
 
         while not self.stop_flag.is_set():
@@ -1880,36 +1908,30 @@ class MiniSkydiveWindowsClient:
                     out_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
                     self.out_queue = out_queue
 
-                    latest_sent_frame: dict[str, ScreenFrame | None] = {"frame": None}
+                    frames = _FramePublisher(ws, t0)
 
                     async def _upload_fresh_baseline() -> None:
-                        nonlocal seq
                         try:
                             frame = await asyncio.to_thread(
                                 capture_windows_screen,
                                 max_edge=self.max_edge,
                                 jpeg_quality=self.jpeg_quality,
-                                seq=seq + 1,
+                                seq=0,
                                 display_target=self.display_target,
                             )
                         except Exception:
                             return
                         if frame.display_bounds is not None:
                             self.ui_queue.put(("display_bounds", frame.display_bounds))
-                        seq += 1
-                        latest_sent_frame["frame"] = frame
-                        await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + frame.jpeg_bytes)
-                        await ws.send(json.dumps({
-                            "type": "media.frame.meta",
-                            "data": {
-                                "seq": seq,
-                                "display": int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
-                                "display_bounds": list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
-                                "width": frame.width,
-                                "height": frame.height,
-                                "change_ratio": 0.0,
-                            },
-                        }))
+                        await frames.publish(
+                            frame,
+                            "media.frame.meta",
+                            display=int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
+                            display_bounds=list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
+                            width=frame.width,
+                            height=frame.height,
+                            change_ratio=0.0,
+                        )
 
                     async def sender_loop() -> None:
                         while not self.stop_flag.is_set():
@@ -1922,14 +1944,13 @@ class MiniSkydiveWindowsClient:
                                 await ws.send(payload)
 
                     async def screen_loop() -> None:
-                        nonlocal seq
                         prev_gray: np.ndarray | None = None
                         last_emit = 0.0
                         while not self.stop_flag.is_set():
                             # When Live is paused, upload at most one silent baseline frame (`change_ratio=0.0`)
                             # so manual text tasks have an initial screen reference, then suspend passive capture
                             # until Live is resumed (on-demand `media.frame.request` remains active!).
-                            if not self.live_on and latest_sent_frame["frame"] is not None:
+                            if not self.live_on and frames.latest is not None:
                                 prev_gray = None
                                 assert self._live_state_event is not None
                                 self._live_state_event.clear()
@@ -1945,7 +1966,7 @@ class MiniSkydiveWindowsClient:
                                     capture_windows_screen,
                                     max_edge=self.max_edge,
                                     jpeg_quality=self.jpeg_quality,
-                                    seq=seq + 1,
+                                    seq=0,  # Assigned by the publisher if the frame is sent.
                                     display_target=self.display_target,
                                 )
                             except Exception:
@@ -1963,21 +1984,15 @@ class MiniSkydiveWindowsClient:
                                     continue
                             prev_gray = gray
                             last_emit = now
-                            seq += 1
-                            latest_sent_frame["frame"] = frame
-                            pkt = MEDIA_HEADER.pack(1, now - t0, seq) + frame.jpeg_bytes
-                            await ws.send(pkt)
-                            await ws.send(json.dumps({
-                                "type": "media.frame.meta",
-                                "data": {
-                                    "seq": seq,
-                                    "display": int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
-                                    "display_bounds": list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
-                                    "width": frame.width,
-                                    "height": frame.height,
-                                    "change_ratio": round(ratio, 4),
-                                },
-                            }))
+                            await frames.publish(
+                                frame,
+                                "media.frame.meta",
+                                display=int(frame.display_id) if str(frame.display_id or "").isdigit() else 1,
+                                display_bounds=list(frame.display_bounds) if frame.display_bounds else [self.origin_x, self.origin_y, self.screen_w, self.screen_h],
+                                width=frame.width,
+                                height=frame.height,
+                                change_ratio=round(ratio, 4),
+                            )
 
                     async def mic_loop() -> None:
                         try:
@@ -2078,10 +2093,11 @@ class MiniSkydiveWindowsClient:
                                     self._live_state_event.set()
                                 self.ui_queue.put(("live_state", {"on": on_val, "status_hint": "Listening" if on_val else "Paused"}))
                             elif etype == "computer.label.updated":
-                                lbl = d.get("detail") or d.get("label") or ("Listening" if self.live_on else "Paused")
+                                label = str(d.get("label") or ("Listening" if self.live_on else "Paused"))
+                                lbl = d.get("detail") or label
                                 if not self.live_on and str(lbl).lower() in ("idle", "listening"):
                                     lbl = "Paused"
-                                self.ui_queue.put(("status", lbl))
+                                self.ui_queue.put(("status", (label, str(lbl))))
                             elif etype == "live.activity":
                                 if d.get("active"):
                                     self.ui_queue.put(("status", "Hearing"))
@@ -2137,27 +2153,22 @@ class MiniSkydiveWindowsClient:
                             elif etype == "media.frame.request":
                                 req_id = d.get("request_id", "")
                                 try:
-                                    seq += 1
                                     fresh = await asyncio.to_thread(
                                         capture_windows_screen,
                                         max_edge=self.max_edge,
                                         jpeg_quality=self.jpeg_quality,
-                                        seq=seq,
+                                        seq=0,
                                         display_target=self.display_target,
                                     )
                                     if fresh.display_bounds is not None:
                                         self.ui_queue.put(("display_bounds", fresh.display_bounds))
-                                    latest_sent_frame["frame"] = fresh
-                                    await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + fresh.jpeg_bytes)
-                                    await ws.send(json.dumps({
-                                        "type": "media.frame.result",
-                                        "data": {
-                                            "request_id": req_id,
-                                            "ok": True,
-                                            "seq": seq,
-                                            "display_bounds": list(fresh.display_bounds) if fresh.display_bounds else None,
-                                        },
-                                    }))
+                                    await frames.publish(
+                                        fresh,
+                                        "media.frame.result",
+                                        request_id=req_id,
+                                        ok=True,
+                                        display_bounds=list(fresh.display_bounds) if fresh.display_bounds else None,
+                                    )
                                 except Exception:
                                     await ws.send(json.dumps({
                                         "type": "media.frame.result",
@@ -2179,14 +2190,14 @@ class MiniSkydiveWindowsClient:
                                     t_exec0 = time.perf_counter()
                                     if parsed is not None:
                                         tgt = item.get("target")
-                                        f_ref = latest_sent_frame["frame"]
+                                        f_ref = frames.latest
                                         if tgt and f_ref and f_ref.width > 0:
                                             rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
                                             ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
                                             self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
                                             if parsed.verb in ("click", "double_click", "right_click", "drag"):
                                                 self.ui_queue.put(("ripple", (rx, ry)))
-                                        res = await self.executor.execute(parsed, latest_sent_frame["frame"])
+                                        res = await self.executor.execute(parsed, frames.latest)
                                         ok, err = res.ok, res.error
                                         if not ok and err and "Windows UIPI" in str(err):
                                             self.ui_queue.put(("say", "⚠ 目标窗口为管理员权限（Windows UIPI 拦截），请人工接管或在 ⚙ 设置中点击「Restart as Admin」。"))

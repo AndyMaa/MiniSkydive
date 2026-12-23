@@ -596,10 +596,12 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             rt.cfg.agent.adb_serial = body["adb_serial"].strip()
         if not rt._custom_executor:
             rt.executor = rt._build_default_executor()
+        rt.sync_target_prompt()
         # Propagate updated target/serial to all live app/console sessions
         for sess in list(sessions._app_sessions.values()):
             sess.runtime.cfg.agent.device_target = rt.cfg.agent.device_target
             sess.runtime.cfg.agent.adb_serial = rt.cfg.agent.adb_serial
+            sess.runtime.sync_target_prompt()
             sess._local_watch_prev_gray = None
             if rt._resolved_target() == "android":
                 sess.latest_app_frame = None

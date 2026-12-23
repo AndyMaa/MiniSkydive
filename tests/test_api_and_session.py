@@ -1156,6 +1156,7 @@ def test_mcp_stdio_subprocess_roundtrip() -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         env=env,
     )
     try:
@@ -1243,3 +1244,94 @@ def test_issue25_windows_stdio_pipe_exits_cleanly_on_eof(monkeypatch) -> None:
     assert replies[0]["id"] == 1 and replies[0]["result"]["serverInfo"]["name"] == SERVER_NAME
     assert replies[1]["id"] == 2 and len(replies[1]["result"]["tools"]) == 4
     assert replies[2]["id"] is None and replies[2]["error"]["code"] == -32700
+
+
+# === test_stop_pending_speech.py ===
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from skydive_agent.agent.runtime import SkyDiveRuntime
+from skydive_agent.api.skydive_session import SkydiveAppSession
+from skydive_agent.config import AgentConfig, AppConfig, VADConfig
+
+
+@pytest.mark.parametrize("asr_has_started", [True, False])
+def test_stop_invalidates_queued_and_inflight_utterances(tmp_path, asr_has_started):
+    async def check():
+        entered = asyncio.Event()
+
+        class SlowASR:
+            async def transcribe(self, *_args):
+                entered.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    # Simulate an ASR backend returning after cancellation.
+                    return SimpleNamespace(text="synthetic request", elapsed_ms=10.0)
+
+        cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True))
+        cfg.context.runs_dir = str(tmp_path)
+        store = SkyDiveRuntime(cfg, llm=object(), asr=SlowASR())
+        session = SkydiveAppSession(None, store)
+        session._start_task = AsyncMock()
+        session.emit = AsyncMock()
+        session._ptt_audio.extend(b"queued")
+        session._spawn_asr_job(b"synthetic pcm")
+        task, = session._asr_tasks
+        if asr_has_started:
+            await entered.wait()
+        await session.handle_json(json.dumps({"type": "computer.input.nack", "data": {"scope": "user"}}))
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=0.5)
+        session._start_task.assert_not_awaited()
+        assert not session._ptt_audio
+        assert session._asr_in_flight == 0
+        assert not session._asr_tasks
+        assert session.live_on  # Stop doesn't mute subsequent new requests.
+
+    asyncio.run(check())
+
+
+# === test_watch_frame_binding.py ===
+import asyncio
+from io import BytesIO
+import json
+from unittest.mock import AsyncMock
+
+from PIL import Image
+
+from skydive_agent.agent.runtime import SkyDiveRuntime
+from skydive_agent.api.skydive_session import MEDIA_HEADER, SkydiveAppSession
+from skydive_agent.audio.asr import MockASR
+from skydive_agent.config import AgentConfig, AppConfig, VADConfig
+
+
+def test_watch_metadata_resolves_its_frame_not_the_latest_frame(tmp_path):
+    def packet(seq, color):
+        buffer = BytesIO()
+        Image.new("RGB", (8, 8), color=color).save(buffer, format="JPEG")
+        jpeg = buffer.getvalue()
+        return MEDIA_HEADER.pack(1, 0.1, seq) + jpeg, jpeg
+
+    async def check():
+        cfg = AppConfig(vad=VADConfig(backend="energy"), agent=AgentConfig(dry_run=True, device_target="windows"))
+        cfg.context.runs_dir = str(tmp_path)
+        session = SkydiveAppSession(None, SkyDiveRuntime(cfg, llm=object(), asr=MockASR()))
+        session._maybe_trigger_screen_watch = AsyncMock()
+        packet_1, jpeg_1 = packet(1, "black")
+        packet_2, jpeg_2 = packet(2, "red")
+        await session.handle_binary(packet_1)
+        await session.handle_binary(packet_2)
+        assert session.latest_app_frame.jpeg_bytes == jpeg_2
+        d = {"seq": 1, "change_ratio": 0.25}
+        await session.handle_json(json.dumps({"type": "media.frame.meta", "data": d}))
+        args, kwargs = session._maybe_trigger_screen_watch.call_args
+        assert args == (d,)
+        assert kwargs["frame_override"].jpeg_bytes == jpeg_1
+        await session.handle_json(json.dumps({"type": "media.frame.meta", "data": {"seq": 999}}))
+        assert session._maybe_trigger_screen_watch.await_count == 1
+
+    asyncio.run(check())

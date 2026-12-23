@@ -46,14 +46,18 @@ LINUX_APP_ALIASES: dict[str, tuple[str, ...]] = {
     "设置": ("gnome-control-center", "systemsettings", "xfce4-settings-manager"),
     "系统设置": ("gnome-control-center", "systemsettings", "xfce4-settings-manager"),
     "settings": ("gnome-control-center", "systemsettings", "xfce4-settings-manager"),
+    "system settings": ("gnome-control-center", "systemsettings", "xfce4-settings-manager"),
     "计算器": ("gnome-calculator", "kcalc", "galculator"),
     "calculator": ("gnome-calculator", "kcalc", "galculator"),
     "vscode": ("code", "codium"),
     "vs code": ("code", "codium"),
+    "visual studio code": ("code", "codium"),
     "code": ("code", "codium"),
     "微信": ("wechat", "electronic-wechat", "com.tencent.WeChat"),
     "wechat": ("wechat", "com.tencent.WeChat"),
     "飞书": ("bytedance-feishu-stable", "feishu", "lark"),
+    "feishu": ("bytedance-feishu-stable", "feishu", "lark"),
+    "lark": ("bytedance-feishu-stable", "feishu", "lark"),
     "wps": ("wps", "et", "wpp"),
 }
 
