@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Contributing Guide / 贡献指南
+    url: https://github.com/MiG-NJU/MiniSkydive/blob/main/CONTRIBUTING.md
+    about: Read branch, testing, and PR guidelines before contributing.

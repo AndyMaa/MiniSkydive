@@ -280,6 +280,24 @@ If you find **MiniSkydive** or **Skydive-Arena** helpful in your research or app
 
 We gratefully acknowledge **SkyDive** for its pioneering work and inspiration in macOS computer-use interaction, native overlay design, and desktop agent architecture.
 
+## Contributors
+
+Thanks to everyone who has contributed to **MiniSkydive**! See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved.
+
+<a href="https://github.com/MiG-NJU/MiniSkydive/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=MiG-NJU/MiniSkydive" alt="MiniSkydive Contributors" />
+</a>
+
+## Star History
+
+<a href="https://www.star-history.com/#MiG-NJU/MiniSkydive&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date" width="100%" />
+ </picture>
+</a>
+
 ## License
 
 This project is released under the [Apache-2.0 License](LICENSE).

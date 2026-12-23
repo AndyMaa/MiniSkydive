@@ -1,0 +1,21 @@
+name: Feature Request / 功能建议
+description: Propose a new feature or improvement / 提出新功能或改进建议
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case / 想解决的问题或场景
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 设想方案
+    validations:
+      required: true
+  - type: input
+    id: modules
+    attributes:
+      label: Target Platforms or Modules / 涉及平台或模块
+      placeholder: e.g. macOS, Windows, Linux, Android, Arena, Core

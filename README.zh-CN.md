@@ -280,6 +280,24 @@ cp .env.example .env.local
 
 衷心感谢 **SkyDive** 在 macOS 桌面操控、原生悬浮交互设计与桌面智能体架构方面提供的优秀工作与启发。
 
+## 贡献者
+
+感谢每一位为 **MiniSkydive** 贡献代码、测试与建议的开发者！欢迎阅读 [贡献指南 (CONTRIBUTING.md)](CONTRIBUTING.md) 加入共建。
+
+<a href="https://github.com/MiG-NJU/MiniSkydive/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=MiG-NJU/MiniSkydive" alt="MiniSkydive Contributors" />
+</a>
+
+## Star 趋势
+
+<a href="https://www.star-history.com/#MiG-NJU/MiniSkydive&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date" width="100%" />
+ </picture>
+</a>
+
 ## 开源协议
 
 本项目基于 [Apache-2.0 License](LICENSE) 开源。

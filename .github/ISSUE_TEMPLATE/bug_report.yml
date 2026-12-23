@@ -1,0 +1,42 @@
+name: Bug Report / 问题反馈
+description: Report a bug or crash in MiniSkydive / 反馈程序故障或崩溃
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / 操作系统
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 10/11 (Preview)
+        - Linux (Preview)
+        - Android Phone (Preview)
+        - SkyDive-Arena / MCP
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or Commit / 版本号或提交
+      placeholder: e.g. v0.2.0 or commit hash
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: 1. Launch MiniSkydive...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior / 预期与实际表现
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots / 日志或截图（请脱敏 API Key 与隐私路径）
+      placeholder: Paste relevant lines from brain.log / client.log (redact any API keys!)
