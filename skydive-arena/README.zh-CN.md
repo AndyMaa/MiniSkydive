@@ -2,7 +2,7 @@
   <h1>Skydive-Arena</h1>
   <p><strong>面向全双工实时人机桌面协作的受控交互评测基准</strong></p>
   <p>
-    <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong> &nbsp;|&nbsp; <a href="../MiniSkydive_Technical_Report.pdf">📄 技术报告</a> &nbsp;|&nbsp; <a href="../README.zh-CN.md">← 返回 MiniSkydive 主页</a>
+    <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong> &nbsp;|&nbsp; <a href="https://arxiv.org/pdf/2612.35593">📄 论文 (arXiv)</a> &nbsp;|&nbsp; <a href="../README.zh-CN.md">← 返回 MiniSkydive 主页</a>
   </p>
 </div>
 
