@@ -32,6 +32,7 @@ from ..agent.runtime import SkyDiveRuntime
 from ..config import AppConfig, sanitize_ascii_field
 from ..context.history_store import HistoryStore
 from ..llm.realtime_bridge import resolve_realtime_provider
+from ..llm.chatgpt_oauth import get_chatgpt_oauth_store
 from .console_ui import CONSOLE_HTML
 from .skydive_session import SkydiveAppSession
 
@@ -163,6 +164,18 @@ def _is_loopback_request(req: Request) -> bool:
 def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None = None) -> Starlette:
     rt = runtime or SkyDiveRuntime(cfg)
     sessions = SessionManager(rt)
+    oauth_store = get_chatgpt_oauth_store()
+
+    def _apply_oauth_config() -> None:
+        status = oauth_store.status()
+        if not status["connected"]:
+            return
+        all_rts = [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]
+        for item in all_rts:
+            item.cfg.llm.dialect = "chatgpt_oauth"
+            item.cfg.llm.base_url = "https://api.openai.com/v1"
+            if not item.cfg.llm.model or item.cfg.llm.model in {"your-vision-model", "codex-auto"}:
+                item.cfg.llm.model = str(status["model"] or "gpt-5.2-codex")
 
     @asynccontextmanager
     async def lifespan(_app: Starlette):
@@ -186,11 +199,14 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         return JSONResponse(data)
 
     async def get_config(_req: Request) -> JSONResponse:
+        _apply_oauth_config()
+        oauth = oauth_store.status()
         return JSONResponse(
             {
                 "url": rt.cfg.llm.base_url,
                 "model": rt.cfg.llm.model,
-                "has_token": bool(rt.cfg.llm.api_key()),
+                "has_token": bool(rt.cfg.llm.api_key()) or bool(oauth["connected"]),
+                "oauth": oauth,
                 "asr_has_token": bool(rt.cfg.asr.api_key()),
                 "virtual_cursor": bool(rt.cfg.agent.virtual_cursor),
                 "realtime_provider": resolve_realtime_provider(rt.cfg.llm),
@@ -198,7 +214,8 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                     "dialect": rt.cfg.llm.dialect,
                     "base_url": rt.cfg.llm.base_url,
                     "model": rt.cfg.llm.model,
-                    "has_api_key": bool(rt.cfg.llm.api_key()),
+                    "has_api_key": bool(rt.cfg.llm.api_key()) or bool(oauth["connected"]),
+                    "oauth": oauth,
                     "realtime_provider": resolve_realtime_provider(rt.cfg.llm),
                 },
                 "asr": {
@@ -213,6 +230,39 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 },
             }
         )
+
+    async def oauth_status(req: Request) -> JSONResponse:
+        if not _is_loopback_request(req):
+            return JSONResponse({"connected": False, "error": "loopback_only"}, status_code=403)
+        _apply_oauth_config()
+        return JSONResponse(oauth_store.status())
+
+    async def oauth_start(req: Request) -> JSONResponse:
+        if not _is_loopback_request(req):
+            return JSONResponse({"ok": False, "error": "loopback_only"}, status_code=403)
+        try:
+            body = await req.json()
+        except Exception:
+            body = {}
+        hint = str(body.get("agent_name_hint") or "MiniSkydive") if isinstance(body, dict) else "MiniSkydive"
+        try:
+            url = oauth_store.start(hint)
+            return JSONResponse({"ok": True, "authorization_url": url, "status": oauth_store.status()})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": f"oauth_start_failed:{type(exc).__name__}"}, status_code=500)
+
+    async def oauth_logout(req: Request) -> JSONResponse:
+        if not _is_loopback_request(req):
+            return JSONResponse({"ok": False, "error": "loopback_only"}, status_code=403)
+        oauth_store.clear()
+        all_rts = [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]
+        for item in all_rts:
+            if item.cfg.llm.dialect == "chatgpt_oauth":
+                item.cfg.llm.dialect = "deepseek"
+                item.cfg.llm.base_url = "http://127.0.0.1:8000/v1"
+                item.cfg.llm.api_key_value = ""
+                item.cfg.llm.api_key_cleared = True
+        return JSONResponse({"ok": True, "status": oauth_store.status()})
 
     async def update_config(req: Request) -> JSONResponse:
         body = await req.json()
@@ -600,6 +650,9 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             Route("/v1/device/screenshot.jpg", device_screenshot, methods=["GET"]),
             Route("/v1/config", get_config, methods=["GET"]),
             Route("/v1/config", update_config, methods=["POST"]),
+            Route("/v1/auth/oauth/status", oauth_status, methods=["GET"]),
+            Route("/v1/auth/oauth/start", oauth_start, methods=["POST"]),
+            Route("/v1/auth/oauth/logout", oauth_logout, methods=["POST"]),
             Route("/v1/sessions", list_sessions, methods=["GET"]),
             Route("/v1/sessions/{session_id}", delete_session, methods=["DELETE"]),
             Route("/v1/context", context_stats, methods=["GET"]),
